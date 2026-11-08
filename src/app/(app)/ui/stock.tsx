@@ -363,49 +363,65 @@ let _ek = 0;
  * server fills in zeroes for everything else at that location.
  */
 export function Stocktake({
-  items, loc, user, cats, onClose, onFinish, step, onSwitchLoc,
+  items, loc: initialLoc, user, cats, onClose, onFinish,
 }: {
   items: Item[]; loc: Loc; user: SessionUser; cats: Category[];
   onClose: () => void;
   onFinish?: () => void;
-  step?: string;
-  onSwitchLoc?: (to: Loc) => void;
 }) {
-  const { label: LOC_LABEL } = useLocMaps();
+  const { slugs: LOCS, label: LOC_LABEL, short: LOC_SHORT } = useLocMaps();
   const catRank = useMemo(() => rankIn(cats), [cats]);
   useEscapeClose(onClose);
   const { say } = useAction();
-  const draftKey = `stocktake-v2:${loc}:${user.id}`;
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // Restore draft from localStorage
-  const [entries, setEntries] = useState<Entry[]>(() => {
-    try {
-      const saved: DraftLine[] = JSON.parse(localStorage.getItem(draftKey) ?? "[]");
-      if (!Array.isArray(saved) || !saved.length) return [];
-      return saved
-        .filter(d => items.some(i => i.id === d.itemId))
-        .map(d => ({ key: ++_ek, itemId: d.itemId, value: d.value }));
-    } catch { return []; }
+  const [currentLoc, setCurrentLoc] = useState<Loc>(initialLoc);
+  const loc = currentLoc;
+
+  // Entries per location, restored from localStorage
+  const [entriesMap, setEntriesMap] = useState<Partial<Record<Loc, Entry[]>>>(() => {
+    const map: Partial<Record<Loc, Entry[]>> = {};
+    for (const l of LOCS) {
+      const key = `stocktake-v2:${l}:${user.id}`;
+      try {
+        const saved: DraftLine[] = JSON.parse(localStorage.getItem(key) ?? "[]");
+        if (Array.isArray(saved) && saved.length) {
+          map[l] = saved
+            .filter(d => items.some(i => i.id === d.itemId))
+            .map(d => ({ key: ++_ek, itemId: d.itemId, value: d.value }));
+        }
+      } catch {}
+    }
+    return map;
   });
+  const entries = entriesMap[loc] ?? [];
+  const setEntries = (v: Entry[] | ((prev: Entry[]) => Entry[])) =>
+    setEntriesMap(prev => ({
+      ...prev,
+      [loc]: typeof v === "function" ? v(prev[loc] ?? []) : v,
+    }));
+
   const [search, setSearch] = useState("");
-  const [report, setReport] = useState<Variance[] | null>(null);
+  const [report, setReport] = useState<{ loc: Loc; variances: Variance[] }[] | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmZero, setConfirmZero] = useState(false);
-  // Prevent the Continue button's click from carrying over to Save count
   const [ready, setReady] = useState(false);
   useEffect(() => { const t = setTimeout(() => setReady(true), 200); return () => clearTimeout(t); }, []);
   const restored = entries.length > 0 && !report;
 
-  // Persist draft
+  // Persist all drafts to localStorage
   useEffect(() => {
-    try {
-      const draft: DraftLine[] = entries.map(e => ({ itemId: e.itemId, value: e.value }));
-      if (draft.length) localStorage.setItem(draftKey, JSON.stringify(draft));
-      else localStorage.removeItem(draftKey);
-    } catch {}
-  }, [entries, draftKey]);
+    for (const l of LOCS) {
+      const key = `stocktake-v2:${l}:${user.id}`;
+      try {
+        const e = entriesMap[l] ?? [];
+        const draft: DraftLine[] = e.map(x => ({ itemId: x.itemId, value: x.value }));
+        if (draft.length) localStorage.setItem(key, JSON.stringify(draft));
+        else localStorage.removeItem(key);
+      } catch {}
+    }
+  }, [entriesMap, LOCS, user.id]);
 
   // Non-archived items, sorted
   const sortedItems = useMemo(
@@ -479,27 +495,44 @@ export function Stocktake({
     else searchRef.current?.focus();
   }
 
+  // All-location totals for save validation
+  const allEntries = LOCS.flatMap(l => entriesMap[l] ?? []);
+  const allBlankCount = allEntries.filter(e => e.value.trim() === "").length;
+  function uncountedAt(l: Loc) {
+    const ids = new Set((entriesMap[l] ?? []).map(e => e.itemId));
+    return sortedItems.filter(i => stockAt(i, l) > 0 && !ids.has(i.id));
+  }
+  const totalUncounted = LOCS.reduce((n, l) => n + uncountedAt(l).length, 0);
+
   async function submit() {
-    if (blankCount > 0) { say("Fill in all rows or remove the blank ones", true); return; }
-    if (!entries.length && !uncounted.length) { (onFinish ?? onClose)(); return; }
-    // Empty count with uncounted items = everything zeros. Require a confirm.
-    if (!entries.length && uncounted.length > 0 && !confirmZero) { setConfirmZero(true); return; }
+    if (allBlankCount > 0) { say("Fill in all rows or remove the blank ones", true); return; }
+    if (!allEntries.length && !totalUncounted) { onClose(); return; }
+    if (!allEntries.length && totalUncounted > 0 && !confirmZero) { setConfirmZero(true); return; }
 
     setPending(true);
     setError(null);
     try {
-      const lines = entries
-        .filter(e => e.value.trim() !== "")
-        .map(e => ({ itemId: e.itemId, value: Number(e.value) }));
-      const result = await submitStocktake(loc, lines);
-      if (result.ok) {
-        setEntries([]);
-        try { localStorage.removeItem(draftKey); } catch {}
-        setReport(result.variances);
-      } else {
-        setError(result.error);
-        say(result.error, true);
+      const results: { loc: Loc; variances: Variance[] }[] = [];
+      for (const l of LOCS) {
+        const locEntries = entriesMap[l] ?? [];
+        const locUncounted = uncountedAt(l);
+        if (!locEntries.length && !locUncounted.length) continue;
+        const lines = locEntries
+          .filter(e => e.value.trim() !== "")
+          .map(e => ({ itemId: e.itemId, value: Number(e.value) }));
+        const result = await submitStocktake(l, lines);
+        if (result.ok) {
+          results.push({ loc: l, variances: result.variances });
+          try { localStorage.removeItem(`stocktake-v2:${l}:${user.id}`); } catch {}
+        } else {
+          setError(result.error);
+          say(result.error, true);
+          setPending(false);
+          return;
+        }
       }
+      setEntriesMap({});
+      setReport(results);
     } catch {
       say("Something went wrong", true);
     } finally {
@@ -509,51 +542,52 @@ export function Stocktake({
 
   // --- Variance report ---
   if (report !== null) {
-    const sorted = [...report].sort((a, b) => (a.counted - a.was) - (b.counted - b.was));
+    const totalCorrections = report.reduce((n, r) => n + r.variances.length, 0);
     return (
       <div className="stk">
         <div className="stk-head">
-          <div>
-            <div className="ptitle" style={{ margin: 0 }}>
-              Count report <span className="sub">{LOC_LABEL[loc]}{step ? ` · ${step}` : ""}</span>
-            </div>
-            <div className="hint" style={{ marginTop: 4 }}>
-              {sorted.length
-                ? `${sorted.length} correction${sorted.length === 1 ? "" : "s"} recorded.`
-                : "Everything matched — no corrections needed."}
-            </div>
+          <div className="ptitle" style={{ margin: 0 }}>Count report</div>
+          <div className="hint">
+            {totalCorrections
+              ? `${totalCorrections} correction${totalCorrections === 1 ? "" : "s"} recorded.`
+              : "Everything matched — no corrections needed."}
           </div>
         </div>
-        {sorted.length > 0 && (
-          <div className="stk-list">
-            <div className="stk-row stk-hdr">
-              <span className="s-n">Bottle</span>
-              <span className="s-e">Expected</span>
-              <span className="s-a">Counted</span>
-              <span className="s-v">Diff</span>
-            </div>
-            {sorted.map((v, i) => {
-              const diff = Math.round((v.counted - v.was) * 100) / 100;
-              return (
-                <div className={`stk-row has-var`} key={i}>
-                  <span className="s-n">
-                    <span className="nm">{v.name}</span>
-                    <span className="ct">{cap(v.cat)}</span>
-                  </span>
-                  <span className="s-e">{fmt(v.was)}</span>
-                  <span className="s-a">{fmt(v.counted)}</span>
-                  <span className={`s-v${diff > 0 ? " up" : " down"}`}>
-                    {diff > 0 ? "+" : ""}{fmt(diff)}
-                  </span>
+        {report.map(r => {
+          const sorted = [...r.variances].sort((a, b) => (a.counted - a.was) - (b.counted - b.was));
+          if (!sorted.length) return null;
+          return (
+            <div key={r.loc}>
+              <div className="stk-loc-label">{LOC_LABEL[r.loc]}</div>
+              <div className="stk-list">
+                <div className="stk-row stk-hdr">
+                  <span className="s-n">Bottle</span>
+                  <span className="s-e">Expected</span>
+                  <span className="s-a">Counted</span>
+                  <span className="s-v">Diff</span>
                 </div>
-              );
-            })}
-          </div>
-        )}
+                {sorted.map((v, i) => {
+                  const diff = Math.round((v.counted - v.was) * 100) / 100;
+                  return (
+                    <div className="stk-row has-var" key={i}>
+                      <span className="s-n">
+                        <span className="nm">{v.name}</span>
+                        <span className="ct">{cap(v.cat)}</span>
+                      </span>
+                      <span className="s-e">{fmt(v.was)}</span>
+                      <span className="s-a">{fmt(v.counted)}</span>
+                      <span className={`s-v${diff > 0 ? " up" : " down"}`}>
+                        {diff > 0 ? "+" : ""}{fmt(diff)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
         <div className="stk-foot">
-          <button className="commit" onClick={() => (onFinish ?? onClose)()}>
-            {onFinish ? "Continue" : "Done"}
-          </button>
+          <button className="commit" onClick={() => (onFinish ?? onClose)()}>Done</button>
         </div>
       </div>
     );
@@ -563,21 +597,26 @@ export function Stocktake({
   return (
     <div className="stk">
       <div className="stk-head">
-        <div>
-          <div className="ptitle" style={{ margin: 0 }}>
-            Count <span className="sub">{LOC_LABEL[loc]}{step ? ` · ${step}` : ""}</span>
-          </div>
-          <div className="hint" style={{ marginTop: 4 }}>
-            Add bottles as you find them.{loc !== "store" ? " Add the same brand again for each open bottle." : ""}
-          </div>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          {onSwitchLoc && loc !== "store" && (
-            <button className="btn ghost" onClick={() => onSwitchLoc(loc === "patio" ? "back" : "patio")}>
-              → {loc === "patio" ? "Back Bar" : "Patio"}
-            </button>
-          )}
+        <div className="stk-title-row">
+          <div className="ptitle" style={{ margin: 0 }}>Count</div>
           <button className="btn ghost" onClick={onClose}>Cancel</button>
+        </div>
+        <div className="locs">
+          {LOCS.map(k => {
+            const locEntries = entriesMap[k] ?? [];
+            return (
+              <button key={k} data-loc={k} aria-pressed={loc === k}
+                className={`loc${loc === k ? " on" : ""}`}
+                onClick={() => { setCurrentLoc(k); setSearch(""); setConfirmZero(false); }}>
+                {LOC_ICON[k]}
+                <span className="nm">{LOC_SHORT[k]}</span>
+                <span className="ct">{locEntries.length || ""}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="hint">
+          Add bottles as you find them.{loc !== "store" ? " Add the same brand again for each open bottle." : ""}
         </div>
       </div>
 
@@ -637,7 +676,7 @@ export function Stocktake({
                       <input
                         data-count-input
                         data-entry-item={item.id}
-                        type="range" min="0" max="1" step="0.01"
+                        type="range" min="0" max="1" {...{ step: "0.01" }}
                         value={entry.value || "0.75"}
                         onChange={e => updateValue(entry.key, String(Math.round(Number(e.target.value) * 100) / 100))}
                       />
@@ -648,7 +687,7 @@ export function Stocktake({
                       data-count-input
                       data-entry-item={item.id}
                       type="number" inputMode="decimal" min="0"
-                      step={loc === "store" || item.case_size > 1 ? "1" : "0.05"}
+                      {...{ step: loc === "store" || item.case_size > 1 ? "1" : "0.05" }}
                       placeholder="0"
                       value={entry.value}
                       onKeyDown={e => onEntryKey(e, idx)}
@@ -673,8 +712,8 @@ export function Stocktake({
 
       <div className="stk-foot">
         <div className="stk-sum">
-          <b>{filledCount}</b> bottle{filledCount === 1 ? "" : "s"} counted
-          {blankCount > 0 && <span className="vwarn"> · {blankCount} blank</span>}
+          <b>{allEntries.length}</b> bottle{allEntries.length === 1 ? "" : "s"} across all locations
+          {allBlankCount > 0 && <span className="vwarn"> · {allBlankCount} blank</span>}
         </div>
         {uncounted.length > 0 && (
           <div className="stk-warn">
@@ -682,15 +721,9 @@ export function Stocktake({
           </div>
         )}
         {error && <div className="stk-warn" style={{ color: "var(--red)" }}>{error}</div>}
-        {!entries.length && !uncounted.length && onFinish ? (
-          <button className="commit ghost" onClick={() => (onFinish ?? onClose)()}>
-            Nothing here — continue
-          </button>
-        ) : (
-          <button className="commit" disabled={!ready || pending || (blankCount > 0) || (!entries.length && !uncounted.length)} onClick={submit}>
-            {pending ? "Saving…" : confirmZero ? `Yes, zero ${uncounted.length} bottle${uncounted.length === 1 ? "" : "s"}` : "Save count"}
-          </button>
-        )}
+        <button className="commit" disabled={!ready || pending || (allBlankCount > 0) || (!allEntries.length && !totalUncounted)} onClick={submit}>
+          {pending ? "Saving…" : confirmZero ? `Yes, zero ${totalUncounted} bottle${totalUncounted === 1 ? "" : "s"}` : "Save all counts"}
+        </button>
       </div>
     </div>
   );

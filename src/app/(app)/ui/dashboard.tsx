@@ -22,20 +22,13 @@ export function Dashboard({
   const [sheetId, setSheetId] = useState<number | null>(null);
   const [panel, setPanel] = useState<PanelKey | null>(null);
   const router = useRouter();
-  const [sweepStep, setSweepStep] = useState<number | null>(null); // null = closed, 0..2 = step index
-  const SWEEP: Loc[] = ["patio", "back", "store"];
+  const [counting, setCounting] = useState(false);
 
-  // The sweep takes over the viewport — same pattern as Stock's own standalone Count,
-  // which fully replaces its page body while active. Dashboard does the same so the
-  // user focuses on walking the list without the strip and tables underneath competing.
-  if (sweepStep !== null) {
+  if (counting) {
     return (
       <Stocktake
-        items={items} loc={SWEEP[sweepStep]} user={user} cats={cats}
-        step={`${sweepStep + 1} of ${SWEEP.length}`}
-        onClose={() => setSweepStep(null)}
-        onFinish={() => setSweepStep(sweepStep + 1 < SWEEP.length ? sweepStep + 1 : null)}
-        onSwitchLoc={(to) => setSweepStep(SWEEP.indexOf(to))}
+        items={items} loc="patio" user={user} cats={cats}
+        onClose={() => setCounting(false)}
       />
     );
   }
@@ -158,7 +151,7 @@ export function Dashboard({
               <b>Store</b> {countLabel("store")}
             </span>
             {user.role === "owner" && (
-              <button className="today-count-btn" onClick={() => setSweepStep(0)}>
+              <button className="today-count-btn" onClick={() => setCounting(true)}>
                 {[countLabel("patio"), countLabel("back"), countLabel("store")].every((s) => s !== "never" && s !== "not today")
                   ? "Re-count today"
                   : "Count today →"}

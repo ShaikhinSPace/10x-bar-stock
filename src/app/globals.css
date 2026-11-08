@@ -1714,8 +1714,11 @@ body:has(.app.solo) { padding-bottom: 24px; }
 .stk-start .st .b { font-size: 11.5px; color: var(--txt-3); }
 .stk-start .sgo { color: var(--txt-3); font-size: 18px; flex: none; }
 
-.stk-head { display: flex; align-items: flex-start; justify-content: space-between;
-  gap: 12px; margin-bottom: 12px; }
+.stk-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.stk-title-row { display: flex; align-items: center; justify-content: space-between; }
+.stk-loc-label { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--txt-2); margin: 16px 0 4px; padding: 0 2px; }
+.stk-loc-label:first-of-type { margin-top: 0; }
 .stk-restored { background: var(--amber-glow); border: 1px solid var(--amber);
   color: var(--amber); border-radius: 10px; padding: 9px 12px; font-size: 12.5px;
   margin-bottom: 10px; }
