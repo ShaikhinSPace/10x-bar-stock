@@ -79,7 +79,12 @@ export type Item = {
    * bottle can be filtered by, so nothing gets counted twice.
    */
   tags: Cat[];
+  /** Every barcode that opens this bottle, bottle codes before case codes. */
+  barcodes: Barcode[];
 };
+
+/** `code` is the 14-digit key from barcodeKey(); `units` is the bottles one scan means. */
+export type Barcode = { code: string; units: number };
 
 /** Main category plus tags - what this bottle can be filtered under. */
 export const catsOf = (i: Item): Cat[] => [i.cat, ...i.tags.filter((t) => t !== i.cat)];

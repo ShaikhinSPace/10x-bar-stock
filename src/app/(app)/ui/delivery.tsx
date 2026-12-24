@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { bizDayKey, cap, fmt, fmtQty, type Category, type DeliveryLine, type Item, type SessionUser, type Delivery as Booked } from "@/lib/model";
 import { editDelivery, receiveDelivery } from "../../actions";
 import { useAction, useSettings } from "../shell";
+import { addScan, type Draft } from "@/lib/barcode";
+import { ScanIcon, Scanner } from "./scanner";
 import { catColor, dayKey } from "./shared";
 
 /** "2026-10-18" -> "Sun, Oct 18" without a timezone shift. */
@@ -25,9 +27,9 @@ export function Delivery({
   // bottles-per-case AS DELIVERED for this line, so beer orders that come in 24-packs
   // one week and 30-packs the next both record truthfully. For case-sized items the UI
   // edits cases; qty is cases × caseSize.
-  type Draft = { qty: number; cost: string; caseSize: number; costPer: "bottle" | "case" };
   const [lines, setLines] = useState<Map<number, Draft>>(new Map());
   const [q, setQ] = useState("");
+  const [scanning, setScanning] = useState(false);
   const [invoice, setInvoice] = useState("");
   const [supplier, setSupplier] = useState("");
   const settings = useSettings();
@@ -149,6 +151,17 @@ export function Delivery({
     setQ("");
   };
 
+  // Unlike add(), a scan knows exactly what is in your hand: one bottle, or one case.
+  const scanned = (i: Item, units: number) =>
+    setLines((prev) => new Map(prev).set(i.id, addScan(prev.get(i.id), units)));
+  const unscanned = (i: Item, units: number) =>
+    setLines((prev) => {
+      const next = new Map(prev), d = next.get(i.id);
+      if (!d) return prev;
+      if (d.qty <= units) next.delete(i.id); else next.set(i.id, addScan(d, -units));
+      return next;
+    });
+
   function reset() {
     setLines(new Map());
     setInvoice("");
@@ -261,7 +274,12 @@ export function Delivery({
           <input placeholder="Search a bottle to add…" value={q} autoComplete="off"
             onChange={(e) => setQ(e.target.value)} />
           {q && <button className="clr" aria-label="Clear search" onClick={() => setQ("")}>×</button>}
+          <button className="scanbtn" onClick={() => setScanning(true)}><ScanIcon />Scan</button>
         </div>
+        {scanning && (
+          <Scanner items={items} user={user} keepGoing
+            onFound={scanned} onUnfound={unscanned} onClose={() => setScanning(false)} />
+        )}
 
         {needle && (
           <div className="dresults">
@@ -285,7 +303,7 @@ export function Delivery({
 
         {!drafted.length ? (
           <div className="empty" style={{ padding: 22 }}>
-            Nothing added yet.<br />Search above to start building the delivery.
+            Nothing added yet.<br />Search or scan above to start building the delivery.
           </div>
         ) : (
           <>

@@ -45,7 +45,10 @@ export async function getItems(): Promise<Item[]> {
   const rows = await sql`
     select i.id, i.name, i.cat, i.store, i.patio, i.back, i.rl, i.ignore_reorder,
            i.patio_levels, i.back_levels, i.case_size,
-           coalesce(array_agg(t.cat order by t.cat) filter (where t.cat is not null), '{}') as tags
+           coalesce(array_agg(t.cat order by t.cat) filter (where t.cat is not null), '{}') as tags,
+           (select coalesce(json_agg(json_build_object('code', b.code, 'units', b.units)
+                                     order by b.units, b.created_at), '[]')
+            from barcodes b where b.item_id = i.id) as barcodes
     from items i left join item_tags t on t.item_id = i.id
     where not i.archived
     group by i.id
@@ -57,6 +60,7 @@ export async function getItems(): Promise<Item[]> {
     patio_levels: nums(r.patio_levels), back_levels: nums(r.back_levels),
     case_size: Number(r.case_size ?? 1),
     tags: Array.isArray(r.tags) ? r.tags : [],
+    barcodes: r.barcodes as Item["barcodes"],
   }));
 }
 

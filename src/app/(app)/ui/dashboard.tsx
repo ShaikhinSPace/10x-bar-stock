@@ -1,12 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { bizDayKey, cap, fmt, fmtQty, needsReorder, noAlertSet, stockAt, type Cat, type Category, type Item, type Loc, type Move, type SessionUser } from "@/lib/model";
 import { setReorderIgnore } from "../../actions";
 import { useAction, useSettings } from "../shell";
 import { BottleSheet } from "./bottle-sheet";
-import { DAY, catBarColor, dayKey, last7, locColor, sumAt, timeStr, useEscapeClose, useLocMaps } from "./shared";
+import { DAY, Modal, catBarColor, dayKey, last7, locColor, sumAt, timeStr, useLocMaps } from "./shared";
 import { Stocktake } from "./stock";
 
 export function Dashboard({
@@ -42,16 +42,10 @@ export function Dashboard({
   const nac = noAlertSet(cats);
   // most deficient first - how far under its own line each bottle is
   const reorder = items.filter((i) => needsReorder(i, nac)).sort((a, b) => a.store - a.rl - (b.store - b.rl));
-  // Out of stock and Low are disjoint: a bottle at zero is only ever counted as out.
+  // Out and low are disjoint and add up to reorder: a bottle at zero is only ever counted as out.
   const out = reorder.filter((i) => i.store <= 0);
   const low = reorder.filter((i) => i.store > 0);
   const outOfStock = out.length;
-  const give7 = moves
-    .filter((m) => m.type === "give" && +new Date(m.ts) >= since)
-    .reduce((a, m) => a + (m.qty ?? 0), 0);
-  const waste7 = moves
-    .filter((m) => m.type === "waste" && +new Date(m.ts) >= since)
-    .reduce((a, m) => a + (m.qty ?? 0), 0);
   // What the bars were counted DOWN over the week — product poured, sold, or gone.
   // This is how usage shows up on nights you just count instead of logging pours.
   const poured7 = moves
@@ -71,9 +65,6 @@ export function Dashboard({
   const pouredToday = todayMoves
     .filter((m) => m.type === "count" && m.loc !== "store")
     .reduce((a, m) => a + Math.max(0, (m.from_val ?? 0) - (m.to_val ?? 0)), 0);
-  const wasteToday = todayMoves
-    .filter((m) => m.type === "waste")
-    .reduce((a, m) => a + (m.qty ?? 0), 0);
   const lastCountTs = (loc: Loc) => {
     let ts = 0;
     for (const m of moves) if (m.type === "count" && m.loc === loc) {
@@ -116,16 +107,15 @@ export function Dashboard({
   });
   const panels: Record<PanelKey, { title: string; entries: Entry[] }> = {
     out: { title: "Out of stock", entries: out.map((i) => stockEntry(i, "red")) },
-    reorder: { title: "Reorder", entries: low.map((i) => stockEntry(i, "amber", true)) },
-    give: { title: "Given out · 7d", entries: fromMoves((m) => m.type === "give"
-      ? { qty: m.qty ?? 0, line: [`${m.loc ? LOC_SHORT[m.loc] : "?"} · ${when(m)}`, fmtQty(m.cat, m.qty ?? 0)] } : null) },
+    reorder: { title: "Reorder", entries: [
+      ...out.map((i) => stockEntry(i, "red", true)),
+      ...low.map((i) => stockEntry(i, "amber", true)),
+    ] },
     poured: { title: "Poured · 7d", entries: fromMoves((m) => {
       if (m.type !== "count" || m.loc === "store" || !m.loc) return null;
       const d = Math.max(0, (m.from_val ?? 0) - (m.to_val ?? 0));
       return { qty: d, line: [`${LOC_SHORT[m.loc]} · ${when(m)}`, `${fmt(m.from_val ?? 0)} → ${fmt(m.to_val ?? 0)}`] };
     }) },
-    waste: { title: "Wasted · 7d", entries: fromMoves((m) => m.type === "waste"
-      ? { qty: m.qty ?? 0, line: [`${m.notes || "Spill / Breakage"} · ${when(m)}`, fmtQty(m.cat, m.qty ?? 0)] } : null, "red") },
   };
   const open = panel ? panels[panel] : null;
 
@@ -134,13 +124,37 @@ export function Dashboard({
       <div className="ptitle">Dashboard <span className="sub">{new Date(now).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}</span></div>
 
       <div className="dash">
+        <div className="tiles">
+          <button className={`tile${outOfStock ? " badstate" : ""}`} onClick={() => setPanel("out")}>
+            <div className="v">{outOfStock}</div><div className="k">Out of stock</div>
+          </button>
+          {/* Same figure as the Stock page's "Reorder", split so it adds up with the tile beside it. */}
+          <button className={`tile${reorder.length ? " warnstate" : ""}`} onClick={() => setPanel("reorder")}>
+            <div className="v">{reorder.length}</div><div className="k">Reorder</div>
+            <div className="sp">
+              <span><b>{outOfStock}</b> out</span>
+              <span><b>{low.length}</b> low</span>
+            </div>
+          </button>
+          <button className="tile" onClick={() => router.push("/stock")}>
+            <div className="v">{fmt(grandTot)}</div><div className="k">Total bottles</div>
+            <div className="sp">
+              <span>Store <b>{fmt(storeTot)}</b></span>
+              <span>Patio <b>{fmt(patioTot)}</b></span>
+              <span>Back <b>{fmt(backTot)}</b></span>
+            </div>
+          </button>
+          <button className="tile" onClick={() => setPanel("poured")}>
+            <div className="v">{fmt(poured7)}</div><div className="k">Poured · 7d</div>
+          </button>
+        </div>
+
         <div className="today">
           <div className="today-head">Today</div>
           <div className="today-row">
             <div className="t-item"><div className="tv">{fmt(giveToday)}</div><div className="tk">Given out</div></div>
             <div className="t-item"><div className="tv">{deliveriesToday}</div><div className="tk">Deliveries</div></div>
             <div className="t-item"><div className="tv">{fmt(pouredToday)}</div><div className="tk">Poured</div></div>
-            <div className={`t-item${wasteToday > 0 ? " warn" : ""}`}><div className="tv">{fmt(wasteToday)}</div><div className="tk">Wasted</div></div>
           </div>
           <div className="today-counts">
             <span className="today-last">
@@ -160,39 +174,12 @@ export function Dashboard({
           </div>
         </div>
 
-        <div className="tiles">
-          <button className="tile" onClick={() => router.push("/stock")}>
-            <div className="v">{fmt(grandTot)}</div><div className="k">Total bottles</div>
-            <div className="sp">
-              <span>Store <b>{fmt(storeTot)}</b></span>
-              <span>Patio <b>{fmt(patioTot)}</b></span>
-              <span>Back <b>{fmt(backTot)}</b></span>
-            </div>
-          </button>
-          <button className={`tile${outOfStock ? " badstate" : ""}`} onClick={() => setPanel("out")}>
-            <div className="v">{outOfStock}</div><div className="k">Out of stock</div>
-          </button>
-          <button className={`tile${low.length ? " warnstate" : ""}`} onClick={() => setPanel("reorder")}>
-            <div className="v">{low.length}</div><div className="k">Reorder</div>
-          </button>
-          <button className="tile" onClick={() => setPanel("give")}>
-            <div className="v">{fmt(give7)}</div><div className="k">Given out · 7d</div>
-          </button>
-          <button className="tile" onClick={() => setPanel("poured")}>
-            <div className="v">{fmt(poured7)}</div><div className="k">Poured · 7d</div>
-          </button>
-          <button className={`tile${waste7 > 0 ? " warnstate" : ""}`} onClick={() => setPanel("waste")}>
-            <div className="v">{fmt(waste7)}</div><div className="k">Wasted · 7d</div>
-          </button>
-        </div>
-
         <CategoryCard items={items} cats={cats} />
         <TrendCard moves={moves} now={now} />
 
         <div className="at-side">
           <BarCard bar="patio" items={items} moves={moves} now={now} />
           <BarCard bar="back" items={items} moves={moves} now={now} />
-          <WastageCard moves={moves} now={now} />
           <TopMoversCard moves={moves} now={now} />
         </div>
       </div>
@@ -212,43 +199,11 @@ export function Dashboard({
   );
 }
 
-function WastageCard({ moves, now }: { moves: Move[]; now: number }) {
-  const since = now - 7 * DAY;
-  const wasteMoves = moves.filter((m) => m.type === "waste" && +new Date(m.ts) >= since);
-  const totalWaste = wasteMoves.reduce((a, m) => a + (m.qty ?? 0), 0);
-
-  const byReason = new Map<string, number>();
-  for (const m of wasteMoves) {
-    const r = m.notes || "Spill / Breakage";
-    byReason.set(r, (byReason.get(r) ?? 0) + (m.qty ?? 0));
-  }
-  const topReasons = [...byReason.entries()].sort((a, b) => b[1] - a[1]);
-
-  return (
-    <div className="card">
-      <div className="ch">
-        <h3>Wastage &amp; Spills · 7d</h3>
-        <span className={`badge${totalWaste > 0 ? " red" : ""}`}>{fmt(totalWaste)} bottles</span>
-      </div>
-      {!wasteMoves.length ? (
-        <div className="empty" style={{ padding: 16 }}>No wastage recorded this week.</div>
-      ) : (
-        topReasons.map(([r, q]) => (
-          <div className="brk" key={r} style={{ borderTopColor: "var(--line)" }}>
-            <span className="bnm">{r}</span>
-            <span className="bq" style={{ color: "var(--red)" }}>{fmt(q)}</span>
-          </div>
-        ))
-      )}
-    </div>
-  );
-}
-
 type Entry = {
   key: string; id: number; name: string; cat: Cat; value: string;
   tone?: "red" | "amber" | "green"; lines: [string, string][];
 };
-type PanelKey = "out" | "reorder" | "give" | "poured" | "waste";
+type PanelKey = "out" | "reorder" | "poured";
 
 /**
  * The pop-up behind every tile: one collapsible row per bottle, opened for the
@@ -261,48 +216,45 @@ function TileList({
   title: string; entries: Entry[]; onPick: (id: number) => void; onClose: () => void;
   ignore?: (e: Entry) => void; pending: boolean;
 }) {
-  useEscapeClose(onClose);
+  const titleId = useId();
   return (
-    <>
-      <div className="scrim show" onClick={onClose} />
-      <div className="sheet show">
-        <div className="sheet-in">
-          <div className="grab" />
-          <button className="sheet-close" aria-label="Close" onClick={onClose}>×</button>
-          <div className="sname">{title} <span className="badge">{entries.length}</span></div>
-          <div style={{ marginTop: 12 }}>
-            {!entries.length && <div className="empty" style={{ padding: 18 }}>Nothing here.</div>}
-            {entries.map((e) => (
-              <details className="inv" key={e.key}>
-                <summary>
-                  <span className="ino" style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</span>
-                  <span className="incount" style={e.tone ? { color: `var(--${e.tone})` } : undefined}>{e.value}</span>
-                </summary>
-                <div className="inbody">
-                  <div className="inlines">
-                    {e.lines.map(([k, v], i) => (
-                      <div className="itile" key={i}>
-                        <span className="itname"><span className="c">{k}</span></span>
-                        <span className="itq" style={{ color: "var(--txt)", background: "none" }}>{v}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="inby">
-                    <span>{cap(e.cat)}</span>
-                    <span style={{ display: "flex", gap: 8 }}>
-                      {ignore && (
-                        <button className="inedit" disabled={pending} onClick={() => ignore(e)}>Stop alerts</button>
-                      )}
-                      <button className="inedit" onClick={() => onPick(e.id)}>Open bottle</button>
-                    </span>
-                  </div>
+    <Modal labelledBy={titleId} onClose={onClose}>
+      <div className="sheet-in">
+        <div className="grab" />
+        <button className="sheet-close" aria-label="Close" onClick={onClose}>×</button>
+        <h2 className="sname" id={titleId}>{title} <span className="badge">{entries.length}</span></h2>
+        <div style={{ marginTop: 12 }}>
+          {!entries.length && <div className="empty" style={{ padding: 18 }}>Nothing here.</div>}
+          {entries.map((e) => (
+            <details className="inv" key={e.key}>
+              <summary>
+                <span className="ino" style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</span>
+                <span className="incount" style={e.tone ? { color: `var(--${e.tone})` } : undefined}>{e.value}</span>
+              </summary>
+              <div className="inbody">
+                <div className="inlines">
+                  {e.lines.map(([k, v], i) => (
+                    <div className="itile" key={i}>
+                      <span className="itname"><span className="c">{k}</span></span>
+                      <span className="itq" style={{ color: "var(--txt)", background: "none" }}>{v}</span>
+                    </div>
+                  ))}
                 </div>
-              </details>
-            ))}
-          </div>
+                <div className="inby">
+                  <span>{cap(e.cat)}</span>
+                  <span style={{ display: "flex", gap: 8 }}>
+                    {ignore && (
+                      <button className="inedit" disabled={pending} onClick={() => ignore(e)}>Stop alerts</button>
+                    )}
+                    <button className="inedit" onClick={() => onPick(e.id)}>Open bottle</button>
+                  </span>
+                </div>
+              </div>
+            </details>
+          ))}
         </div>
       </div>
-    </>
+    </Modal>
   );
 }
 

@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { CAT_MAX, cap, fmt, fmtQty, normCat, type Cat, type Category, type Item, type SessionUser, type Settings, type Staff } from "@/lib/model";
 import { addItem, addUser, archiveItem, createCategory, deleteCategory, editItem, moveCategory, renameCategory, resetPassword, setCaseSize, setReorderIgnore, setReorderLevel, setUserActive, updateSetting, type Result } from "../../actions";
 import { useAction, useRoles, useSettings } from "../shell";
+import { BarcodesCard } from "./scanner";
 import { SortDir, catColor, rankIn, sortRows, useColumnSort, useEscapeClose, usePopoverClose } from "./shared";
 
 type ManageSortKey = "name" | "cat" | "store" | "patio" | "back" | "rl";
@@ -254,6 +255,8 @@ export function Manage({
         {shown.map((i) => <BottleRow key={i.id} i={i} cats={cats} run={run} />)}
         </div>
       </div>
+
+      <BarcodesCard items={items} user={user} />
         </div>
       </div>
     </>

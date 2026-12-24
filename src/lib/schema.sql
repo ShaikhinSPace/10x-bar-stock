@@ -122,6 +122,18 @@ alter table item_tags drop constraint if exists item_tags_cat_fkey;
 alter table item_tags add constraint item_tags_cat_fkey foreign key (cat) references categories(name)
   on update cascade;
 
+-- Barcodes. A bottle can have many (label changes, sizes, the carton it ships in) but a
+-- barcode opens exactly one bottle, which the primary key guarantees. code is always the
+-- 14-digit form from barcodeKey() in src/lib/barcode.ts. units is how many bottles one
+-- scan means: 1 for a bottle, 24 for a beer case.
+create table if not exists barcodes (
+  code       text primary key check (code ~ '^[0-9]{14}$'),
+  item_id    int  not null references items(id) on delete cascade,
+  units      int  not null default 1 check (units between 1 and 200),
+  created_at timestamptz not null default now()
+);
+create index if not exists barcodes_item_idx on barcodes (item_id);
+
 -- item_name/cat are denormalised on purpose: the activity log has to stay readable
 -- after an item is archived or renamed.
 create table if not exists moves (

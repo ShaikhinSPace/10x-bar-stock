@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SETTINGS, addBusinessDays, bizDayKey, catHue, stockAt, type Category, type Loc, type Item, type Settings } from "@/lib/model";
-import { useLocations } from "../shell";
+import { useAction, useLocations } from "../shell";
 
 export const DAY = 864e5;
 
@@ -141,6 +141,40 @@ export function useEscapeClose(onClose: () => void) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+}
+
+/** Native modal shared by every bottom sheet: the browser keeps focus inside, makes the
+ * page behind inert, handles Escape and returns focus to the opener. Mount it to open,
+ * unmount it to close. */
+export function Modal({ labelledBy, onClose, children, className = "sheet" }: {
+  className?: string; labelledBy: string; onClose: () => void; children: React.ReactNode;
+}) {
+  const { toast } = useAction();
+  const ref = useRef<HTMLDialogElement>(null);
+  const pressedOutside = useRef(false);
+  // Layout effect, not effect: its cleanup runs while the dialog is still in the page,
+  // and close() only hands focus back to the opener from there.
+  useLayoutEffect(() => {
+    const d = ref.current!;
+    d.showModal();
+    return () => d.close();
+  }, []);
+  const outside = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  return (
+    // `open` check: a close event left over from StrictMode's remount must not close the live dialog.
+    // Outside click needs the press to start outside too, so a slider dragged off the edge
+    // doesn't discard a count. (closedby="any" would do this, but Safari lacks it.)
+    <dialog ref={ref} className={className} aria-labelledby={labelledBy}
+      onClose={(e) => { if (e.target === ref.current && !ref.current?.open) onClose(); }}
+      onPointerDown={(e) => { pressedOutside.current = outside(e); }}
+      onClick={(e) => { if (pressedOutside.current && e.target === ref.current) onClose(); }}>
+      {children}
+      {toast}
+    </dialog>
+  );
 }
 
 /** A small dismissable panel anchored to its trigger button — closes on an

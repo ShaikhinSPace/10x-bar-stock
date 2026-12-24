@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { cap, fmt, fmtQty, levelsAt, openLabel, stockAt, undoableMoveIds, type Item, type Loc, type Move, type SessionUser } from "@/lib/model";
 import { countBarBottles, countStore, giveOut, logWaste, receive, transferBar, undoMove, type Result } from "../../actions";
 import { useAction, useWastageReasons } from "../shell";
-import { locColor, timeStr, useEscapeClose, useLocMaps } from "./shared";
+import { LinkedBarcodes } from "./scanner";
+import { Modal, locColor, timeStr, useLocMaps } from "./shared";
 
 type SheetAct = "give" | "receive" | "transfer" | "waste" | "count";
 
@@ -20,23 +21,20 @@ export function BottleSheet({
     () => (item ? moves.filter((m) => m.item_id === item.id) : []),
     [moves, item]
   );
+  const titleId = useId();
+  if (!item) return null;
   return (
-    <>
-      <div className={`scrim${item ? " show" : ""}`} onClick={onClose} />
-      <div className={`sheet${item ? " show" : ""}`}>
-        {item && (
-          <Sheet key={item.id} item={item} recent={mine} undoable={undoable} user={user}
-            onClose={onClose} activeLoc={activeLoc} />
-        )}
-      </div>
-    </>
+    <Modal labelledBy={titleId} onClose={onClose}>
+      <Sheet key={item.id} titleId={titleId} item={item} items={items} recent={mine} undoable={undoable} user={user}
+        onClose={onClose} activeLoc={activeLoc} />
+    </Modal>
   );
 }
 
 function Sheet({
-  item, recent, undoable, user, onClose, activeLoc,
+  titleId, item, items, recent, undoable, user, onClose, activeLoc,
 }: {
-  item: Item; recent: Move[]; undoable: Set<number>; user: SessionUser;
+  titleId: string; item: Item; items: Item[]; recent: Move[]; undoable: Set<number>; user: SessionUser;
   onClose: () => void; activeLoc?: Loc;
 }) {
   const { slugs: LOCS, short: LOC_SHORT } = useLocMaps();
@@ -44,7 +42,6 @@ function Sheet({
   const run = (fn: () => Promise<Result>, ok: string, onOk: () => void = onClose) =>
     runAction(fn, ok, onOk);
 
-  useEscapeClose(onClose);
   const [act, setAct] = useState<SheetAct>("give");
 
   const [bar, setBar] = useState<Loc | "unknown" | null>(null);
@@ -95,7 +92,7 @@ function Sheet({
     <div className="sheet-in">
       <div className="grab" />
       <button className="sheet-close" aria-label="Close" onClick={onClose}>×</button>
-      <div className="sname">{item.name}</div>
+      <h2 className="sname" id={titleId}>{item.name}</h2>
       <div className="scat">{cap(item.cat)}</div>
 
       <div className="mini">
@@ -410,6 +407,8 @@ function Sheet({
           )}
         </div>
       )}
+
+      <LinkedBarcodes item={item} items={items} user={user} />
 
       <RecentOnBottle recent={recent} undoable={undoable} user={user}
         pending={pending} onUndo={(id) => runAction(() => undoMove(id), "Entry undone")} />

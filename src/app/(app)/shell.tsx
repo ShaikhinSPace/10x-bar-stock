@@ -57,10 +57,13 @@ const NAV_ICON: Record<Tab, React.ReactNode> = {
 type Ctx = {
   /** True while any action is in flight — the whole app shares one transition. */
   pending: boolean;
-  /** Runs an action, toasts the outcome, and calls onOk only if it succeeded. */
-  run: (fn: () => Promise<Result>, okMsg: string, onOk?: () => void) => void;
+  /** Runs an action, toasts the outcome, and calls onOk only if it succeeded. `undo`
+   * puts an Undo button on the toast, for actions that don't log a move. */
+  run: (fn: () => Promise<Result>, okMsg: string, onOk?: () => void, undo?: () => Promise<Result>) => void;
   /** Shows a message without running anything. */
   say: (msg: string, error?: boolean) => void;
+  /** The current toast. An open modal renders its own copy: the page behind it is inert and covered. */
+  toast: React.ReactNode;
 };
 
 const ActionCtx = createContext<Ctx | null>(null);
@@ -101,7 +104,7 @@ export function Shell({ user, settings, wastageReasons, locations, roles, childr
   // until after hydration - otherwise the first client render disagrees with the server
   // HTML. false on the server and during hydration, true on every render after.
   const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
-  const [toast, setToast] = useState<{ msg: string; error?: boolean; moveId?: number } | null>(null);
+  const [toast, setToast] = useState<{ msg: string; error?: boolean; undo?: () => Promise<Result> } | null>(null);
   const [pending, startTransition] = useTransition();
   const pathname = usePathname();
 
@@ -109,11 +112,11 @@ export function Shell({ user, settings, wastageReasons, locations, roles, childr
   useEffect(() => {
     if (!toast) return;
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setToast(null), toast.moveId ? 6000 : 3000);
+    timer.current = setTimeout(() => setToast(null), toast.undo ? 6000 : 3000);
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, [toast]);
 
-  function run(fn: () => Promise<Result>, okMsg: string, onOk?: () => void) {
+  function run(fn: () => Promise<Result>, okMsg: string, onOk?: () => void, undo?: () => Promise<Result>) {
     startTransition(async () => {
       let r: Result;
       try {
@@ -126,7 +129,8 @@ export function Shell({ user, settings, wastageReasons, locations, roles, childr
       }
       if (r.ok) {
         onOk?.();
-        setToast({ msg: okMsg, moveId: r.moveId });
+        const { moveId } = r;
+        setToast({ msg: okMsg, undo: undo ?? (moveId === undefined ? undefined : () => undoMove(moveId)) });
       } else {
         setToast({ msg: r.error, error: true });
       }
@@ -162,12 +166,28 @@ export function Shell({ user, settings, wastageReasons, locations, roles, childr
     </div>
   );
 
+  const toastView = toast && (
+    <div className="toast show" role="status" aria-live={toast.error ? "assertive" : "polite"}
+      style={toast.error ? { borderColor: "var(--red)" } : undefined}>
+      <span className="tx">{toast.msg}</span>
+      {toast.undo && (
+        <button className="undo" onClick={() => {
+          const undo = toast.undo!;
+          setToast(null);
+          run(undo, "Undone");
+        }}>
+          Undo
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <SettingsCtx.Provider value={settings}>
     <WastageReasonsCtx.Provider value={wastageReasons}>
     <LocationsCtx.Provider value={locations}>
     <RolesCtx.Provider value={roles}>
-    <ActionCtx.Provider value={{ pending, run, say }}>
+    <ActionCtx.Provider value={{ pending, run, say, toast: toastView }}>
       <h2 className="sr-only">{settings.bar_name} {settings.app_subtitle.toLowerCase()}</h2>
 
       <div className={`app${tabs.length ? "" : " solo"}`} style={Object.fromEntries(locations.flatMap((l) => [[`--${l.slug}`, l.color], ...(l.mark_color ? [[`--${l.slug}-mark`, l.mark_color]] : [])]))}>
@@ -197,21 +217,7 @@ export function Shell({ user, settings, wastageReasons, locations, roles, childr
 
       {tabs.length > 0 && <nav className="mnav"><div className="mnav-in">{nav}</div></nav>}
 
-      {toast && (
-        <div className="toast show" role="status" aria-live={toast.error ? "assertive" : "polite"}
-          style={toast.error ? { borderColor: "var(--red)" } : undefined}>
-          <span className="tx">{toast.msg}</span>
-          {toast.moveId !== undefined && (
-            <button className="undo" onClick={() => {
-              const id = toast.moveId!;
-              setToast(null);
-              run(() => undoMove(id), "Entry undone");
-            }}>
-              Undo
-            </button>
-          )}
-        </div>
-      )}
+      {toastView}
     </ActionCtx.Provider>
     </RolesCtx.Provider>
     </LocationsCtx.Provider>

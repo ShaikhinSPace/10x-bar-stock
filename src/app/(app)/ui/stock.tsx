@@ -7,6 +7,7 @@ import { cap, fmt, fmtQty, inCat, levelsAt, needsReorder, noAlertSet, openLabel,
 import { giveRun, submitStocktake, undoMove, type Variance } from "../../actions";
 import { useAction } from "../shell";
 import { BottleSheet } from "./bottle-sheet";
+import { ScanIcon, Scanner } from "./scanner";
 import { DAY, LOC_ICON, locColor, rankIn, sumAt, timeStr, useEscapeClose, useLocMaps } from "./shared";
 
 /* ============================ stock ============================ */
@@ -24,6 +25,7 @@ export function Stock({
   const [cat, setCat] = useState<string>("ALL");
   const [q, setQ] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
+  const [scanning, setScanning] = useState(false);
 
   const shown = useMemo(() => {
     let out = [...items].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.name.localeCompare(b.name));
@@ -108,6 +110,7 @@ export function Stock({
         <input placeholder="Search a bottle…" value={q} autoComplete="off"
           onChange={(e) => setQ(e.target.value)} />
         {q && <button className="clr" aria-label="Clear search" onClick={() => setQ("")}>×</button>}
+        <button className="scanbtn" onClick={() => setScanning(true)}><ScanIcon />Scan</button>
       </div>
 
       <div className="chips">
@@ -153,6 +156,11 @@ export function Stock({
 
       <BottleSheet items={items} moves={moves} id={sheetId} user={user}
         onClose={() => setSheetId(null)} activeLoc={loc} />
+
+      {scanning && (
+        <Scanner items={items} user={user} onClose={() => setScanning(false)}
+          onFound={(i) => { setScanning(false); setSheetId(i.id); }} />
+      )}
     </>
   );
 }
