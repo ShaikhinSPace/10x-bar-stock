@@ -6,11 +6,14 @@ import { useRouter } from "next/navigation";
 import { cap, fmt, fmtQty, inCat, levelsAt, needsReorder, noAlertSet, openLabel, stockAt, undoableMoveIds, type Category, type Item, type Loc, type Move, type SessionUser } from "@/lib/model";
 import { giveRun, submitStocktake, undoMove, type Variance } from "../../actions";
 import { useAction } from "../shell";
-import { BottleSheet } from "./bottle-sheet";
+import { BottleSheet, type SheetAct } from "./bottle-sheet";
 import { ScanIcon, Scanner } from "./scanner";
 import { DAY, LOC_ICON, locColor, rankIn, sumAt, timeStr, useEscapeClose, useLocMaps } from "./shared";
 
 /* ============================ stock ============================ */
+
+const GIVE_OR_TRANSFER: SheetAct[] = ["give", "transfer"];
+const TRANSFER: SheetAct[] = ["transfer"];
 
 export function Stock({
   items, moves, now, user, cats,
@@ -26,6 +29,8 @@ export function Stock({
   const [q, setQ] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
   const [scanning, setScanning] = useState(false);
+  /** Staff scan to give out or transfer, nothing else. Tapping a bottle still offers the rest. */
+  const [scanned, setScanned] = useState(false);
 
   const shown = useMemo(() => {
     let out = [...items].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.name.localeCompare(b.name));
@@ -155,11 +160,12 @@ export function Stock({
       </div>
 
       <BottleSheet items={items} moves={moves} id={sheetId} user={user}
-        onClose={() => setSheetId(null)} activeLoc={loc} />
+        only={scanned && user.role !== "owner" ? GIVE_OR_TRANSFER : undefined}
+        onClose={() => { setSheetId(null); setScanned(false); }} activeLoc={loc} />
 
       {scanning && (
         <Scanner items={items} user={user} onClose={() => setScanning(false)}
-          onFound={(i) => { setScanning(false); setSheetId(i.id); }} />
+          onFound={(i) => { setScanning(false); setScanned(true); setSheetId(i.id); }} />
       )}
     </>
   );
@@ -172,7 +178,7 @@ export function Stock({
  * fixable inside the six seconds the toast lasts — the Activity tab and the bottle
  * sheet, where undo otherwise lives, are both off-limits to them.
  *
- * Only your own gives, because that is what "just ran" means and it is exactly the
+ * Only your own gives and transfers, because that is what "just ran" means and it is exactly the
  * set undoMove will let a barback reverse. Bottles counted since are dropped rather
  * than shown dead: the count is the truth now, and a run screen is the wrong place
  * to explain that.
@@ -187,7 +193,7 @@ function JustRan({
   const undoable = useMemo(() => undoableMoveIds(moves), [moves]);
   const mine = useMemo(
     () => moves
-      .filter((m) => m.type === "give" && m.user_name === user.name && undoable.has(m.id))
+      .filter((m) => (m.type === "give" || m.type === "transfer") && m.user_name === user.name && undoable.has(m.id))
       .slice(0, 3),
     [moves, user.name, undoable]
   );
@@ -199,7 +205,7 @@ function JustRan({
       {mine.map((m) => (
         <div className="jr-r" key={m.id}>
           <span className="jr-t">
-            {fmtQty(m.cat, m.qty ?? 0)} × {m.item_name} → {LOC_SHORT[m.loc!]}
+            {fmtQty(m.cat, m.qty ?? 0)} × {m.item_name} → {LOC_SHORT[(m.to_loc ?? m.loc)!]}
           </span>
           <span className="jr-w">{timeStr(+new Date(m.ts))}</span>
           <button className="jr-u" disabled={pending}
@@ -222,6 +228,9 @@ function JustRan({
  * tap; the whole run commits in a single all-or-nothing giveRun. Store stock is
  * shown because it's the ceiling — you can't run what the storeroom doesn't have.
  *
+ * Transfer is the other thing a barback does: pick or scan one bottle and move it
+ * between places with the same form the bottle sheet uses.
+ *
  * A run is destination-specific, so switching bars clears the cart rather than
  * silently running a Patio load out to Back.
  */
@@ -230,14 +239,19 @@ export function RunMode({
 }: {
   items: Item[]; moves: Move[]; user: SessionUser;
 }) {
-  const { label: LOC_LABEL, short: LOC_SHORT } = useLocMaps();
+  const { slugs: LOCS, label: LOC_LABEL, short: LOC_SHORT } = useLocMaps();
   const { pending, run } = useAction();
   const router = useRouter();
   // For the owner this is one screen among many, so Escape and Done both go back to
   // Stock. For a barback it is the entire app — there is nowhere to leave to, so
   // neither exit exists and Sign out is the only way out.
   const canLeave = user.role === "owner";
-  useEscapeClose(() => { if (canLeave) router.push("/stock"); });
+  const [mode, setMode] = useState<"give" | "transfer">("give");
+  const [scanning, setScanning] = useState(false);
+  const [sheetId, setSheetId] = useState<number | null>(null);
+  const giving = mode === "give";
+  // An open scanner or sheet handles its own Escape.
+  useEscapeClose(() => { if (canLeave && !scanning && sheetId === null) router.push("/stock"); });
   const [dest, setDest] = useState<Loc>("patio");
   const [q, setQ] = useState("");
   const [queue, setQueue] = useState<Record<number, number>>({});
@@ -248,8 +262,8 @@ export function RunMode({
       .filter((i) => !needle || i.name.toLowerCase().includes(needle))
       // Lowest at the chosen bar floats up; no par level exists, so current
       // quantity is the proxy for "needs running". Name breaks ties.
-      .sort((a, b) => stockAt(a, dest) - stockAt(b, dest) || a.name.localeCompare(b.name));
-  }, [items, dest, q]);
+      .sort((a, b) => (giving ? stockAt(a, dest) - stockAt(b, dest) : 0) || a.name.localeCompare(b.name));
+  }, [items, dest, q, giving]);
 
   const total = Object.values(queue).reduce((a, n) => a + n, 0);
 
@@ -262,6 +276,16 @@ export function RunMode({
       if (next <= 0) delete cp[id]; else cp[id] = next;
       return cp;
     });
+
+  /** All or nothing: half a case on the run would not be what was scanned. */
+  function scanOnto(i: Item, units: number): string | void {
+    const free = i.store - (queue[i.id] ?? 0);
+    if (units > free) {
+      return free <= 0 ? "There are no more in the store to give out."
+        : `That's ${units} bottles, but only ${fmt(free)} more can go. Add them by hand instead.`;
+    }
+    bump(i.id, units, i.store);
+  }
 
   function commit() {
     const lines = Object.entries(queue).map(([id, qty]) => ({ itemId: Number(id), qty }));
@@ -277,12 +301,17 @@ export function RunMode({
     <div className="runview">
       <div className="run-head">
         <div className="ptitle" style={{ margin: 0 }}>
-          Run stock <span className="sub">store → bar</span>
+          {giving ? "Run stock" : "Transfer"} <span className="sub">{giving ? "store → bar" : "move a bottle between places"}</span>
         </div>
         {canLeave && <Link className="btn ghost" href="/stock">Done</Link>}
       </div>
 
       <div className="run-fixed">
+        <div className="actseg">
+          <button className={giving ? "on" : ""} aria-pressed={giving} onClick={() => setMode("give")}>Give out</button>
+          <button className={giving ? "" : "on"} aria-pressed={!giving} onClick={() => setMode("transfer")}>Transfer</button>
+        </div>
+        {giving && <>
         <div className="lbl">Running to</div>
         <div className="run-dest">
           {(["patio", "back"] as Loc[]).map((b) => (
@@ -300,6 +329,7 @@ export function RunMode({
         <div className="hint" style={{ margin: "0 0 12px" }}>
           Whatever&apos;s running lowest at the bar rises to the top.
         </div>
+        </>}
         <div className="search">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <circle cx="11" cy="11" r="7" /><path d="M21 21l-4-4" strokeLinecap="round" />
@@ -307,6 +337,7 @@ export function RunMode({
           <input placeholder="Search a bottle…" value={q} autoComplete="off"
             onChange={(e) => setQ(e.target.value)} />
           {q && <button className="clr" aria-label="Clear search" onClick={() => setQ("")}>×</button>}
+          <button className="scanbtn" onClick={() => setScanning(true)}><ScanIcon />Scan</button>
         </div>
       </div>
 
@@ -314,7 +345,21 @@ export function RunMode({
 
       <div className="run-list">
         {!shown.length && <div className="empty">No bottles match.</div>}
-        {shown.map((i) => {
+        {!giving && shown.map((i) => (
+          <button key={i.id} className="run-row" onClick={() => setSheetId(i.id)}>
+            <span className="info">
+              <span className="nm">{i.name}</span>
+              <span className="dist"><span className="d-cat">{cap(i.cat)}</span></span>
+            </span>
+            {LOCS.map((k) => (
+              <span className="instore" key={k}>
+                <span className="v" style={{ color: locColor(k) }}>{fmtQty(i.cat, stockAt(i, k), i.case_size)}</span>
+                <span className="k">{LOC_SHORT[k]}</span>
+              </span>
+            ))}
+          </button>
+        ))}
+        {giving && shown.map((i) => {
           const qty = queue[i.id] ?? 0;
           const dead = i.store <= 0;
           const atMax = qty >= i.store;
@@ -344,11 +389,21 @@ export function RunMode({
         })}
       </div>
 
-      <button className={`run-commit${dest === "back" ? " back" : ""}${total > 0 ? " show" : ""}`}
-        disabled={pending || total <= 0} onClick={commit}>
+      <button className={`run-commit${dest === "back" ? " back" : ""}${giving && total > 0 ? " show" : ""}`}
+        disabled={!giving || pending || total <= 0} onClick={commit}>
         <span>{pending ? "Running…" : `Run ${total} bottle${total === 1 ? "" : "s"} → ${LOC_SHORT[dest]}`}</span>
         <span className="arrow" aria-hidden>→</span>
       </button>
+
+      <BottleSheet items={items} moves={moves} id={sheetId} user={user} only={TRANSFER}
+        onClose={() => setSheetId(null)} />
+      {scanning && (giving ? (
+        <Scanner items={items} user={user} keepGoing={`Scan to ${LOC_SHORT[dest]}`} onFound={scanOnto}
+          onUnfound={(i, units) => bump(i.id, -units, i.store)} onClose={() => setScanning(false)} />
+      ) : (
+        <Scanner items={items} user={user} onClose={() => setScanning(false)}
+          onFound={(i) => { setScanning(false); setSheetId(i.id); }} />
+      ))}
     </div>
   );
 }

@@ -31,12 +31,13 @@ const SCAN: Step = { at: "scan" };
 
 /**
  * The camera scanner. With `linkTo` it adds barcodes to that one bottle; without, it finds
- * the bottle a barcode opens. `keepGoing` stays open after each find, for deliveries;
+ * the bottle a barcode opens. `keepGoing` is the heading for
+ * scanning many: it stays open after each find. `onFound` can return why it refused one;
  * `onUnfound` takes a find back when the link behind it is undone.
  */
 export function Scanner({ items, user, linkTo, keepGoing, onFound, onUnfound, onClose }: {
-  items: Item[]; user: SessionUser; linkTo?: Item; keepGoing?: boolean;
-  onFound: (item: Item, units: number) => void; onUnfound?: (item: Item, units: number) => void;
+  items: Item[]; user: SessionUser; linkTo?: Item; keepGoing?: string;
+  onFound: (item: Item, units: number) => string | void; onUnfound?: (item: Item, units: number) => void;
   onClose: () => void;
 }) {
   const { pending, run } = useAction();
@@ -67,11 +68,16 @@ export function Scanner({ items, user, linkTo, keepGoing, onFound, onUnfound, on
     o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + 0.09);
   }
 
-  function found(item: Item, units: number) {
+  function found(item: Item, units: number): boolean {
+    const refused = onFound(item, units);
+    if (refused) {
+      setStep({ at: "note", title: `${item.name} not added`, text: refused });
+      return false;
+    }
     setLast({ item, units });
     setStep(SCAN);
     if (keepGoing) setHint("Added. Show the next one");
-    onFound(item, units);
+    return true;
   }
 
   /** Every route in (camera, photo, typed number) ends here. */
@@ -91,9 +97,9 @@ export function Scanner({ items, user, linkTo, keepGoing, onFound, onUnfound, on
       }
       return;
     }
-    signal(!!known);
-    if (known) found(known.item, known.barcode.units);
-    else if (user.role === "owner") setStep({ at: "pick", code });
+    signal(known ? found(known.item, known.barcode.units) : false);
+    if (known) return;
+    if (user.role === "owner") setStep({ at: "pick", code });
     else {
       setStep({ at: "note", title: "This barcode isn't linked yet",
         text: `Ask the owner to link ${prettyBarcode(code)}. For now, find the bottle by name.` });
@@ -102,11 +108,12 @@ export function Scanner({ items, user, linkTo, keepGoing, onFound, onUnfound, on
 
   function link(s: Extract<Step, { at: "units" }>, units: number) {
     const { code, item, from, was } = s;
+    let added = false;
     run(() => linkBarcode(code, item.id, units, from?.id ?? null), `Linked to ${item.name}`,
-      () => found(item, units),
+      () => { added = found(item, units); },
       async () => {
         const r = await (from && was ? linkBarcode(code, from.id, was.units, item.id) : unlinkBarcode(code, item.id));
-        if (r.ok) { onUnfound?.(item, units); setLast(null); setHint(""); }
+        if (r.ok) { if (added) onUnfound?.(item, units); setLast(null); setHint(""); }
         return r;
       });
   }
@@ -175,7 +182,7 @@ export function Scanner({ items, user, linkTo, keepGoing, onFound, onUnfound, on
         <video ref={video} playsInline muted hidden={!cam.on} />
         <div ref={frame} className={`sc-frame${flash ? " hit" : ""}${cam.on ? "" : " off"}`} />
         <div className="sc-bar">
-          <h2 id={titleId}>{linkTo ? `Link to ${linkTo.name}` : keepGoing ? "Scan delivery" : "Scan a bottle"}</h2>
+          <h2 id={titleId}>{linkTo ? `Link to ${linkTo.name}` : keepGoing ?? "Scan a bottle"}</h2>
           {cam.on && cam.zoom && (
             <button className="sc-sq" aria-pressed={lit.zoom} aria-label="Zoom in twice" onClick={() => toggle("zoom")}>2×</button>
           )}

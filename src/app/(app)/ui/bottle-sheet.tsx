@@ -7,12 +7,14 @@ import { useAction, useWastageReasons } from "../shell";
 import { LinkedBarcodes } from "./scanner";
 import { Modal, locColor, timeStr, useLocMaps } from "./shared";
 
-type SheetAct = "give" | "receive" | "transfer" | "waste" | "count";
+export type SheetAct = "give" | "receive" | "transfer" | "waste" | "count";
 
 export function BottleSheet({
-  items, moves, id, user, onClose, activeLoc,
+  items, moves, id, user, onClose, activeLoc, only,
 }: {
   items: Item[]; moves: Move[]; id: number | null; user: SessionUser;
+  /** Offer just these actions, the first one open. */
+  only?: SheetAct[];
   onClose: () => void; activeLoc?: Loc;
 }) {
   const item = id === null ? null : items.find((i) => i.id === id) ?? null;
@@ -26,14 +28,15 @@ export function BottleSheet({
   return (
     <Modal labelledBy={titleId} onClose={onClose}>
       <Sheet key={item.id} titleId={titleId} item={item} items={items} recent={mine} undoable={undoable} user={user}
-        onClose={onClose} activeLoc={activeLoc} />
+        onClose={onClose} activeLoc={activeLoc} only={only} />
     </Modal>
   );
 }
 
 function Sheet({
-  titleId, item, items, recent, undoable, user, onClose, activeLoc,
+  titleId, item, items, recent, undoable, user, onClose, activeLoc, only,
 }: {
+  only?: SheetAct[];
   titleId: string; item: Item; items: Item[]; recent: Move[]; undoable: Set<number>; user: SessionUser;
   onClose: () => void; activeLoc?: Loc;
 }) {
@@ -42,7 +45,7 @@ function Sheet({
   const run = (fn: () => Promise<Result>, ok: string, onOk: () => void = onClose) =>
     runAction(fn, ok, onOk);
 
-  const [act, setAct] = useState<SheetAct>("give");
+  const [act, setAct] = useState<SheetAct>(only?.[0] ?? "give");
 
   const [bar, setBar] = useState<Loc | "unknown" | null>(null);
   const [giveQty, setGiveQty] = useState(1);
@@ -108,21 +111,21 @@ function Sheet({
         })}
       </div>
 
-      <div className="actseg">
-        {((user.role === "owner" ? ["give", "receive", "count"] : ["give", "receive"]) as SheetAct[]).map((a) => (
+      {only?.length !== 1 && <div className="actseg">
+        {(only ?? (user.role === "owner" ? ["give", "receive", "count"] : ["give", "receive"]) as SheetAct[]).map((a) => (
           <button key={a} className={act === a ? "on" : ""} onClick={() => setAct(a)}>
-            {a === "give" ? "Give" : a === "receive" ? "Receive" : "Count"}
+            {a === "give" ? "Give" : a === "receive" ? "Receive" : a === "transfer" ? "Transfer" : "Count"}
           </button>
         ))}
-      </div>
-      <div className="actmore">
+      </div>}
+      {!only && <div className="actmore">
         <button className={`actmore-btn${act === "transfer" ? " on" : ""}`} onClick={() => setAct("transfer")}>
           Transfer stock
         </button>
         <button className={`actmore-btn${act === "waste" ? " on danger" : ""}`} onClick={() => setAct("waste")}>
           Record wastage
         </button>
-      </div>
+      </div>}
 
       {act === "give" && (
         <div>

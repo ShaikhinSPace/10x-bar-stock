@@ -277,7 +277,7 @@ export function Delivery({
           <button className="scanbtn" onClick={() => setScanning(true)}><ScanIcon />Scan</button>
         </div>
         {scanning && (
-          <Scanner items={items} user={user} keepGoing
+          <Scanner items={items} user={user} keepGoing="Scan delivery"
             onFound={scanned} onUnfound={unscanned} onClose={() => setScanning(false)} />
         )}
 

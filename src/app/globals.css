@@ -1872,6 +1872,8 @@ body:has(.app.solo) { padding-bottom: 24px; }
 .run-row.queued { border-color: var(--patio); background: linear-gradient(90deg, rgba(34, 211, 238, 0.14), transparent 70%); }
 .run-row.queued.back { border-color: var(--back); background: linear-gradient(90deg, rgba(167, 139, 250, 0.14), transparent 70%); }
 .run-row.dead { opacity: 0.5; }
+button.run-row { width: 100%; text-align: left; }
+button.run-row .nm { display: block; }
 .run-row .info { flex: 1; min-width: 0; }
 /* .nm/.dist/.d-cat are styled under .row for the Stock list, not .run-row — restate
    them here so the name ellipsizes and the category reads as the muted uppercase label. */
